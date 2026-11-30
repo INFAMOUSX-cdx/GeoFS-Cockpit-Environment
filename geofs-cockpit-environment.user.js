@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         GeoFS Cockpit Environment
 // @namespace    geofs-cockpit-environment
-// @version      2.0.0
-// @description  Real 3D cockpit lighting for GeoFS night flying: a dome/panel light added to the aircraft model through the Cesium renderer (colour presets, intensity, radius), automatic day/night from the sun's position, optional 2D display brightness, sunrise/sunset tint and per-aircraft profiles.
+// @version      2.1.0
+// @description  Real 3D cockpit lighting for GeoFS with a redesigned minimal avionics dashboard, automatic day/night, display brightness and per-aircraft profiles.
 // @match        https://*.geo-fs.com/*
 // @match        https://geo-fs.com/*
 // @grant        none
@@ -13,7 +13,7 @@
 (function () {
   'use strict';
   if (window.top !== window.self) return; // ignore iframes
-  console.log('[CockpitEnv] userscript v2.0.0 loaded on', location.href);
+  console.log('[CockpitEnv] userscript v2.1.0 loaded on', location.href);
 
   /* ------------------------------ config ------------------------------ */
   const CFG = {
@@ -658,8 +658,8 @@
     return e;
   }
 
-  const INPUT_STYLE = { font: 'inherit', color: '#e8f1ff', background: 'rgba(30,45,70,0.95)', border: '1px solid rgba(120,170,255,0.4)', borderRadius: '5px', padding: '2px 4px', minWidth: '0' };
-  const BTN_STYLE = { padding: '3px 8px', font: 'inherit', color: 'inherit', cursor: 'pointer', background: 'rgba(120,170,255,0.18)', border: '1px solid rgba(120,170,255,0.4)', borderRadius: '5px' };
+  const INPUT_STYLE = { font: 'inherit', color: '#e9eff4', background: '#26313a', border: '1px solid #46545f', borderRadius: '5px', padding: '5px 7px', minWidth: '0' };
+  const BTN_STYLE = { padding: '5px 9px', font: 'inherit', color: '#e9eff4', cursor: 'pointer', background: '#2a3640', border: '1px solid #46545f', borderRadius: '5px' };
   const mkBtn = (text, onclick, extra) => h('button', { text: text, onclick: onclick, style: Object.assign({}, BTN_STYLE, extra || {}) });
   const rowStyle = { display: 'flex', alignItems: 'center', gap: '6px', marginTop: '4px' };
   const noteStyle = { marginTop: '8px', fontSize: '10px', opacity: '0.6' };
@@ -674,7 +674,7 @@
   let box, head, arrow, statusEl, statusEl2, statusEl3, tabBar, tabBody, modeSel, customRow, enableBtn, toastEl;
   let nowEls = {};
 
-  function toast(text, ms) { state.toastText = text; state.toastUntil = Date.now() + (ms || 4000); if (toastEl) { toastEl.textContent = text; toastEl.style.display = 'block'; } }
+  function toast(text, ms) { state.toastText = text; state.toastUntil = Date.now() + (ms || 4000); if (toastEl) { toastEl.textContent = text; toastEl.classList.add('show'); } }
   function touch() { if (state.profile) state.profile.preset = 'custom'; saveSoon(); update(); }
   function changed() { saveSoon(); update(); }
 
@@ -841,107 +841,255 @@
 
   const TABS = [['light', 'Light', tabLight], ['disp', 'Displays', tabDisplays], ['pick', 'Pick', tabPick], ['over', 'Overlay', tabOverlay], ['prof', 'Profile', tabProfile]];
 
+
   function renderTab() {
     if (!tabBody || !state.profile) return;
     tabBar.replaceChildren();
-    TABS.forEach((t) => tabBar.append(mkBtn(t[1], () => { state.tab = t[0]; store.ui.tab = t[0]; saveSoon(); renderTab(); },
-      { flex: '1', padding: '3px 2px', fontSize: '11px', background: state.tab === t[0] ? 'rgba(120,170,255,0.45)' : BTN_STYLE.background })));
+    TABS.forEach((t) => {
+      const b = h('button', { type: 'button', className: 'gce-tab' + (state.tab === t[0] ? ' on' : ''), text: t[1] });
+      b.addEventListener('click', () => {
+        state.tab = t[0]; store.ui.tab = t[0]; saveSoon(); renderTab();
+      });
+      tabBar.append(b);
+    });
     tabBody.replaceChildren();
     const t = TABS.find((x) => x[0] === state.tab) || TABS[0];
     tabBody.append(t[2]());
   }
 
+  let uiRoot, launcher, phaseEl, daylightEl, sunReadout, sunMarker, daylightFill, lightStatusEl;
+  let panelOpen = false;
+
   function placeBox(x, y) {
-    const w = box.offsetWidth || 320, hh = box.offsetHeight || 40;
-    const nx = clamp(x, 0, Math.max(0, (window.innerWidth || 1200) - w));
-    const ny = clamp(y, 0, Math.max(0, (window.innerHeight || 800) - hh));
-    Object.assign(box.style, { left: nx + 'px', top: ny + 'px', bottom: 'auto', right: 'auto' });
+    const w = box.offsetWidth || 430, hh = box.offsetHeight || 520;
+    const nx = clamp(x, 4, Math.max(4, window.innerWidth - w - 4));
+    const ny = clamp(y, 4, Math.max(4, window.innerHeight - hh - 4));
+    Object.assign(box.style, { left: nx + 'px', top: ny + 'px', right: 'auto', bottom: 'auto' });
     store.ui.pos = { x: nx, y: ny };
   }
+
   function applyPos() {
     const p = store.ui.pos;
-    if (p && isFinite(p.x) && isFinite(p.y)) { placeBox(p.x, p.y); return; }
-    Object.assign(box.style, { left: '10px', top: '70px', bottom: 'auto', right: 'auto' });
+    if (p && isFinite(p.x) && isFinite(p.y)) placeBox(p.x, p.y);
+    else Object.assign(box.style, { left: 'auto', right: '14px', top: '64px', bottom: 'auto' });
+  }
+
+  function setPanel(open) {
+    panelOpen = !!open;
+    if (!box || !launcher) return;
+    box.classList.toggle('open', panelOpen);
+    launcher.classList.toggle('on', panelOpen);
+    launcher.setAttribute('aria-expanded', String(panelOpen));
+    if (panelOpen) {
+      renderTab();
+      refreshUI();
+      const r = box.getBoundingClientRect();
+      if (r.right > innerWidth - 4 || r.bottom > innerHeight - 4) {
+        placeBox(Math.min(r.left, innerWidth - r.width - 4), Math.min(r.top, innerHeight - r.height - 4));
+      }
+    }
   }
 
   function buildUI() {
-    box = h('div', { id: 'gce-ui', style: {
-      position: 'fixed', zIndex: 2147483647, width: '310px', maxHeight: '82vh', overflowY: 'auto',
-      font: '12px/1.4 system-ui, sans-serif', color: '#e8f1ff', background: 'rgba(12,20,34,0.9)',
-      borderRadius: '8px', border: '1px solid rgba(120,170,255,0.35)', boxShadow: '0 2px 10px rgba(0,0,0,.4)', userSelect: 'none' } });
-    ['keydown', 'keyup', 'keypress'].forEach((t) => box.addEventListener(t, (e) => e.stopPropagation()));
+    const css = `
+      #gce-ui{position:fixed;inset:0;z-index:2147483000;pointer-events:none;color:#e8eef4;font:13px/1.4 "Bahnschrift","DIN Alternate","Segoe UI",system-ui,sans-serif;font-variant-numeric:tabular-nums}
+      #gce-ui *{box-sizing:border-box}
+      #gce-ui button,#gce-ui input,#gce-ui select{font:inherit}
+      #gce-ui button{color:inherit}
+      #gce-ui .gce-launcher{position:fixed;left:14px;bottom:84px;width:42px;height:42px;border-radius:50%;border:1px solid #46535e;background:#202a33;color:#ffb347;display:grid;place-items:center;cursor:pointer;pointer-events:auto;box-shadow:0 5px 18px #0008;font-size:20px;transition:.18s}
+      #gce-ui .gce-launcher:hover{border-color:#ffb347;transform:translateY(-1px)}
+      #gce-ui .gce-launcher.on{background:#ffb347;color:#20170b;border-color:#ffb347}
+      #gce-ui .gce-panel{position:fixed;right:14px;top:64px;width:430px;max-width:calc(100vw - 16px);max-height:calc(100vh - 24px);display:none;flex-direction:column;overflow:hidden;pointer-events:auto;background:#1c242b;border:1px solid #3b4853;border-radius:12px;box-shadow:0 18px 55px #0009;color:#e9eff4}
+      #gce-ui .gce-panel.open{display:flex}
+      #gce-ui .gce-header{display:flex;align-items:center;gap:12px;padding:14px 14px 11px;cursor:grab;user-select:none;border-bottom:1px solid #35424c}
+      #gce-ui .gce-header:active{cursor:grabbing}
+      #gce-ui .gce-mark{width:34px;height:34px;border-radius:8px;display:grid;place-items:center;background:#2b3741;color:#ffb347;font-size:18px;flex:none}
+      #gce-ui .gce-title{font-size:15px;font-weight:650;letter-spacing:.15px;line-height:1.2}
+      #gce-ui .gce-subtitle{margin-top:3px;font-size:11px;color:#9eacb8;max-width:290px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+      #gce-ui .gce-close{margin-left:auto;width:30px;height:30px;border:0;border-radius:6px;background:transparent;color:#9eacb8;cursor:pointer;font-size:20px}
+      #gce-ui .gce-close:hover{background:#303c46;color:#fff}
+      #gce-ui .gce-sky{padding:12px 15px 13px;border-bottom:1px solid #35424c;background:linear-gradient(135deg,#222d36,#1b242c)}
+      #gce-ui .gce-skyrow{display:flex;align-items:center;gap:10px}
+      #gce-ui .gce-phase{font-size:15px;font-weight:650}
+      #gce-ui .gce-muted{font-size:11px;color:#9eacb8}
+      #gce-ui .gce-daylight{margin-left:auto;text-align:right;font-size:18px;font-weight:650;color:#74d4ff}
+      #gce-ui .gce-daylight small{display:block;font-size:10px;font-weight:500;color:#9eacb8}
+      #gce-ui .gce-scale{height:8px;position:relative;margin:15px 5px 18px;border-radius:10px;background:linear-gradient(90deg,#121b38 0%,#34356d 25%,#a24c54 42%,#ffb15c 52%,#ffe4a8 62%,#8bc9ed 100%)}
+      #gce-ui .gce-scale:after{content:"";position:absolute;inset:0;border-radius:inherit;background:linear-gradient(90deg,transparent,#fff2)}
+      #gce-ui .gce-marker{position:absolute;top:-5px;width:3px;height:18px;border-radius:2px;background:#fff;box-shadow:0 0 0 1px #111,0 0 8px #fff;transform:translateX(-1px);z-index:1}
+      #gce-ui .gce-scale-labels{display:flex;justify-content:space-between;margin-top:-10px;color:#81909c;font-size:10px}
+      #gce-ui .gce-readouts{display:flex;gap:20px;margin-top:8px;font-size:11px;color:#9eacb8}
+      #gce-ui .gce-readouts b{color:#e9eff4;font-weight:600;margin-left:4px}
+      #gce-ui .gce-controls{display:flex;gap:8px;padding:11px 14px;border-bottom:1px solid #35424c}
+      #gce-ui .gce-controls button,#gce-ui .gce-controls select{min-width:0}
+      #gce-ui .gce-enable{flex:1;padding:7px 10px;border:1px solid #4a5965;border-radius:6px;background:#2a3640;color:#dfe8ef;cursor:pointer;font-weight:600}
+      #gce-ui .gce-enable.enabled{background:#3a3325;border-color:#a66e25;color:#ffd18b}
+      #gce-ui .gce-select{flex:1.5;padding:7px 9px;border:1px solid #46545f;border-radius:6px;background:#26313a;color:#e9eff4;outline:none}
+      #gce-ui .gce-custom{display:flex;align-items:center;gap:9px;padding:0 14px 10px;border-bottom:1px solid #35424c}
+      #gce-ui .gce-custom label{font-size:11px;color:#9eacb8;white-space:nowrap}
+      #gce-ui .gce-custom input{flex:1;min-width:0}
+      #gce-ui .gce-tabs{display:flex;padding:0 8px;border-bottom:1px solid #35424c;background:#202a32}
+      #gce-ui .gce-tab{flex:1;padding:10px 4px 9px;border:0;border-bottom:2px solid transparent;background:transparent;color:#91a0ad;cursor:pointer;font-size:12px;font-weight:550}
+      #gce-ui .gce-tab:hover{color:#fff}
+      #gce-ui .gce-tab.on{color:#fff;border-bottom-color:#ffb347}
+      #gce-ui .gce-body{padding:5px 14px 13px;overflow:auto;min-height:80px;scrollbar-color:#46545f #202a32;scrollbar-width:thin}
+      #gce-ui .gce-footer{display:flex;align-items:center;gap:8px;padding:8px 14px;border-top:1px solid #35424c;color:#8998a4;font-size:10px}
+      #gce-ui .gce-footer .gce-light-status{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1}
+      #gce-ui .gce-toast{display:none;color:#74d4ff;font-size:11px;margin-left:auto}
+      #gce-ui .gce-toast.show{display:block}
+      #gce-ui .gce-panel button:not(.gce-tab):not(.gce-close){border-radius:5px}
+      #gce-ui .gce-panel button:not(.gce-tab):not(.gce-close):hover{filter:brightness(1.13)}
+      #gce-ui .gce-panel input[type=range]{accent-color:#ffb347;cursor:pointer}
+      #gce-ui .gce-panel input[type=checkbox]{accent-color:#ffb347}
+      #gce-ui .gce-panel input[type=number],#gce-ui .gce-panel select{color:#e9eff4;background:#26313a;border:1px solid #46545f;border-radius:5px;padding:5px 7px}
+      #gce-ui .gce-panel button{transition:background .15s,border-color .15s,color .15s}
+      @media(max-width:520px){#gce-ui .gce-panel{right:8px;top:8px;max-width:calc(100vw - 16px);max-height:calc(100vh - 16px)}#gce-ui .gce-tab{font-size:11px;padding-left:1px;padding-right:1px}}
+    `;
+    uiRoot = h('div', { id: 'gce-ui' });
+    uiRoot.append(h('style', null, css));
 
-    arrow = h('span');
-    head = h('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '6px 8px', cursor: 'grab', fontWeight: '600', touchAction: 'none' } },
-      h('span', { text: '\uD83D\uDCA1 Cockpit Environment' }), arrow);
+    launcher = h('button', { className: 'gce-launcher', type: 'button', title: 'Cockpit Environment (Alt+C)', 'aria-label': 'Open Cockpit Environment', 'aria-expanded': 'false', text: '◉' });
+    launcher.addEventListener('click', () => setPanel(!panelOpen));
 
+    head = h('div', { className: 'gce-header' });
+    const close = h('button', { className: 'gce-close', type: 'button', text: '×', title: 'Close panel' });
+    close.addEventListener('click', (e) => { e.stopPropagation(); setPanel(false); });
+    head.append(
+      h('div', { className: 'gce-mark', text: '✦' }),
+      h('div', null,
+        h('div', { className: 'gce-title', text: 'Cockpit Environment' }),
+        h('div', { className: 'gce-subtitle', text: 'Waiting for aircraft…' })
+      ),
+      close
+    );
+    const subtitle = head.querySelector('.gce-subtitle');
+
+    phaseEl = h('div', { className: 'gce-phase', text: 'Waiting for GeoFS…' });
+    const phaseSub = h('div', { className: 'gce-muted', text: 'Automatic cockpit environment' });
+    daylightEl = h('div', { className: 'gce-daylight' }, '—', h('small', null, 'DAYLIGHT'));
+    sunReadout = h('div', { className: 'gce-readouts' },
+      h('span', null, 'Sun elevation', h('b', { text: '—' })),
+      h('span', null, 'Sun bearing', h('b', { text: '—' })));
+    const scale = h('div', { className: 'gce-scale' });
+    sunMarker = h('i', { className: 'gce-marker' });
+    scale.append(sunMarker);
+    daylightFill = daylightEl.firstChild;
+    const sky = h('div', { className: 'gce-sky' },
+      h('div', { className: 'gce-skyrow' }, h('div', null, phaseEl, phaseSub), daylightEl),
+      scale,
+      h('div', { className: 'gce-scale-labels' }, h('span', null, 'NIGHT'), h('span', null, 'TWILIGHT'), h('span', null, 'DAY')),
+      sunReadout);
+
+    statusEl = phaseEl;
+    statusEl2 = phaseSub;
+    statusEl3 = h('span');
+    toastEl = h('div', { className: 'gce-toast' });
+
+    enableBtn = h('button', { className: 'gce-enable', type: 'button', text: '' });
+    enableBtn.addEventListener('click', () => {
+      store.enabled = !store.enabled;
+      saveSoon();
+      if (store.enabled) { rebuildInstrumentCSS(); scanModels(true); }
+      update(); refreshUI();
+    });
+
+    modeSel = h('select', { className: 'gce-select' },
+      Object.keys(MODES).map((k) => h('option', { value: k, text: MODES[k].label })));
+    modeSel.value = store.mode;
+    modeSel.addEventListener('change', () => { store.mode = modeSel.value; saveSoon(); update(); refreshUI(); });
+
+    const cs = slider(-25, 40, 1, store.customEl, (v) => (v >= 0 ? '+' : '') + v + '°', (v) => {
+      store.customEl = v; saveSoon(); update(); refreshUI();
+    });
+    const customLabel = h('label', { text: 'SUN ELEVATION' });
+    customRow = h('div', { className: 'gce-custom' }, customLabel, cs.inp, cs.out);
+
+    tabBar = h('div', { className: 'gce-tabs' });
+    tabBody = h('div', { className: 'gce-body' });
+    const footer = h('div', { className: 'gce-footer' },
+      h('span', { className: 'gce-light-status', text: '' }),
+      h('span', null, 'ALT + C'));
+    lightStatusEl = footer.querySelector('.gce-light-status');
+
+    box = h('div', { className: 'gce-panel' }, head, sky,
+      h('div', { className: 'gce-controls' }, enableBtn, modeSel),
+      customRow, tabBar, tabBody, footer, toastEl);
+    uiRoot.append(launcher, box);
+    document.body.appendChild(uiRoot);
+
+    // Keep panel interactions from reaching GeoFS controls.
+    ['mousedown', 'mouseup', 'click', 'dblclick', 'wheel', 'contextmenu', 'touchstart', 'touchmove', 'touchend', 'pointerdown', 'pointerup', 'keydown', 'keyup', 'keypress']
+      .forEach((t) => uiRoot.addEventListener(t, (e) => e.stopPropagation()));
+
+    // Drag the dashboard by its header. Buttons in the header remain clickable.
     let drag = null;
     head.addEventListener('pointerdown', (e) => {
-      if (e.button != null && e.button !== 0) return;
-      const r = box.getBoundingClientRect ? box.getBoundingClientRect() : { left: 0, top: 0 };
+      if (e.button !== 0 || (e.target.closest && e.target.closest('button'))) return;
+      const r = box.getBoundingClientRect();
       drag = { id: e.pointerId, sx: e.clientX, sy: e.clientY, ox: r.left, oy: r.top, moved: false };
-      try { head.setPointerCapture(e.pointerId); } catch (err) { /* ignore */ }
-      e.stopPropagation();
+      try { head.setPointerCapture(e.pointerId); } catch (err) {}
     });
     head.addEventListener('pointermove', (e) => {
-      if (!drag || e.pointerId !== drag.id) return;
+      if (!drag || drag.id !== e.pointerId) return;
       const dx = e.clientX - drag.sx, dy = e.clientY - drag.sy;
       if (!drag.moved && Math.hypot(dx, dy) < 4) return;
       drag.moved = true; placeBox(drag.ox + dx, drag.oy + dy);
     });
     const endDrag = (e) => {
-      if (!drag || e.pointerId !== drag.id) return;
-      const wasDrag = drag.moved; drag = null;
-      try { head.releasePointerCapture(e.pointerId); } catch (err) { /* ignore */ }
-      if (wasDrag) { saveSoon(); return; }
-      store.ui.collapsed = !store.ui.collapsed; saveSoon(); refreshUI();
+      if (!drag || drag.id !== e.pointerId) return;
+      if (drag.moved) saveSoon();
+      drag = null;
+      try { head.releasePointerCapture(e.pointerId); } catch (err) {}
     };
     head.addEventListener('pointerup', endDrag);
     head.addEventListener('pointercancel', endDrag);
-    head.addEventListener('dblclick', () => { delete store.ui.pos; applyPos(); saveSoon(); });
 
-    statusEl = h('div', { style: { fontWeight: '600' } });
-    statusEl2 = h('div', { style: { fontSize: '11px', opacity: '0.7' } });
-    statusEl3 = h('div', { style: { fontSize: '11px' } });
-    toastEl = h('div', { style: { fontSize: '11px', color: '#ffd24a', display: 'none', marginTop: '2px' } });
-
-    enableBtn = mkBtn('', () => { store.enabled = !store.enabled; saveSoon(); if (store.enabled) { rebuildInstrumentCSS(); scanModels(true); } update(); refreshUI(); }, { flex: '1' });
-    modeSel = h('select', { style: Object.assign({}, INPUT_STYLE, { flex: '2' }) }, Object.keys(MODES).map((k) => h('option', { value: k, text: MODES[k].label })));
-    modeSel.value = store.mode;
-    modeSel.addEventListener('change', () => { store.mode = modeSel.value; saveSoon(); update(); refreshUI(); });
-    const cs = slider(-25, 40, 1, store.customEl, (v) => (v >= 0 ? '+' : '') + v + '\u00B0', (v) => { store.customEl = v; saveSoon(); update(); });
-    customRow = h('div', { style: rowStyle }, h('span', { text: 'Sun', style: { opacity: '0.7', width: '28px' } }), cs.inp, cs.out);
-
-    tabBar = h('div', { style: { display: 'flex', gap: '3px', marginTop: '6px' } });
-    tabBody = h('div');
-
-    const body = h('div', { style: { padding: '0 8px 8px' } },
-      statusEl, statusEl2, statusEl3, toastEl,
-      h('div', { style: rowStyle }, enableBtn, modeSel), customRow, tabBar, tabBody);
-    box.append(head, body);
-    document.body.appendChild(box);
     applyPos();
-    if (window.addEventListener) window.addEventListener('resize', () => { if (store.ui.pos) placeBox(store.ui.pos.x, store.ui.pos.y); });
+    window.addEventListener('resize', () => {
+      if (store.ui.pos) placeBox(store.ui.pos.x, store.ui.pos.y);
+    });
+    window.addEventListener('keydown', (e) => {
+      if (e.altKey && !e.ctrlKey && !e.metaKey && e.code === 'KeyC') {
+        e.preventDefault(); e.stopPropagation(); setPanel(!panelOpen);
+      }
+    }, true);
+
     state.tab = TABS.some((t) => t[0] === store.ui.tab) ? store.ui.tab : 'light';
+    renderTab();
+    refreshUI();
+
+    // Save the subtitle node for live aircraft-name updates.
+    uiRoot._subtitle = subtitle;
+    uiRoot._phaseSub = phaseSub;
+    uiRoot._sunReadout = sunReadout;
   }
 
   function refreshUI() {
-    if (!box) return;
-    arrow.textContent = store.ui.collapsed ? '\u25B8' : '\u25BE';
-    box.children[1].style.display = store.ui.collapsed ? 'none' : 'block';
-    enableBtn.textContent = store.enabled ? 'Effects: ON' : 'Effects: OFF';
-    enableBtn.style.background = store.enabled ? 'rgba(60,170,110,0.35)' : BTN_STYLE.background;
-    customRow.style.display = store.mode === 'custom' ? 'flex' : 'none';
+    if (!box || !state.profile) return;
+    enableBtn.textContent = store.enabled ? 'EFFECTS  ON' : 'EFFECTS  OFF';
+    enableBtn.classList.toggle('enabled', !!store.enabled);
     modeSel.value = store.mode;
-    const env = state.env;
-    if (env) {
-      statusEl.textContent = 'Sun ' + (env.el >= 0 ? '+' : '') + env.el.toFixed(1) + '\u00B0 \u00B7 ' + env.phase + (state.key ? ' \u00B7 ' + state.key : '');
-      statusEl2.textContent = 'Time: ' + env.src + (env.cloud > 0.05 ? ' \u00B7 cloud ' + Math.round(env.cloud * 100) + '%' : '');
-    } else { statusEl.textContent = 'Waiting for GeoFS\u2026'; statusEl2.textContent = ''; }
-    statusEl3.textContent = lightInfo() + (cl.map.size ? ' \u00B7 level ' + cl.cur.toFixed(2) : '');
-    statusEl3.style.color = cl.method === 'none' ? '#ffd24a' : '#9be29b';
-    if (state.toastUntil && Date.now() > state.toastUntil) { state.toastUntil = 0; toastEl.style.display = 'none'; }
-    GROUP_KEYS.forEach((g) => { if (nowEls[g] && state.now[g] != null) nowEls[g].textContent = state.now[g].toFixed(2); });
+    customRow.style.display = store.mode === 'custom' ? 'flex' : 'none';
+
+    const env = state.env || computeEnv();
+    const phase = env ? env.phase : 'Waiting for GeoFS…';
+    phaseEl.textContent = phase;
+    uiRoot._phaseSub.textContent = (store.mode === 'auto' ? 'Following the simulator sun position' : 'Manual lighting preview');
+    daylightEl.firstChild.textContent = Math.round((env ? env.ext : 1) * 100) + '%';
+    sunMarker.style.left = (clamp(((env ? env.el : 0) + 18) / 36, 0, 1) * 100) + '%';
+    const readouts = sunReadout.querySelectorAll('b');
+    if (readouts[0]) readouts[0].textContent = (env.el >= 0 ? '+' : '−') + Math.abs(env.el).toFixed(1) + '°';
+    if (readouts[1]) readouts[1].textContent = Math.round(env.az) + '°';
+    uiRoot._subtitle.textContent = (state.info && state.info.name ? state.info.name : 'No aircraft detected') + '  ·  ' + (state.key || 'No profile');
+    lightStatusEl.textContent = lightInfo() + (cl.map.size ? ' · level ' + cl.cur.toFixed(2) : '');
+    lightStatusEl.style.color = cl.method === 'none' ? '#e5b45e' : '#9be2b0';
+    if (state.toastUntil && Date.now() > state.toastUntil) {
+      state.toastUntil = 0;
+      toastEl.classList.remove('show');
+    }
+    GROUP_KEYS.forEach((g) => {
+      if (nowEls[g] && state.now[g] != null) nowEls[g].textContent = state.now[g].toFixed(2);
+    });
   }
 
   /* ------------------------------ boot ------------------------------ */
